@@ -73,15 +73,15 @@ function calculateEntity(source, elapsedPrevious, elapsedToday, businessDays) {
     : null;
   const monthProjectionAmount = monthProjectionPercent === null ? null
     : monthRealizedClosed / elapsedPrevious * businessDays;
-  const cumulativeTargetToday = monthGoal * elapsedToday / businessDays;
+  const cumulativeTargetToday = monthGoal * Math.min(elapsedToday, businessDays) / businessDays;
   // Somente o fechamento de ontem determina se existe deficit acumulado.
-  // A diaria da planilha e dinamica e nao representa monthGoal / businessDays.
-  const previousTarget = monthGoal * elapsedPrevious / businessDays;
+  // A diaria necessaria da planilha usa o saldo da meta e nao representa monthGoal / businessDays.
+  const previousTarget = monthGoal * Math.min(elapsedPrevious, businessDays) / businessDays;
   const previousBalance = monthRealizedClosed - previousTarget;
   const dailyNormal = monthGoal / businessDays;
   const recoveryToday = withCents(previousBalance) >= 0
     ? 0
-    : withCents(dailyNormal + Math.abs(previousBalance));
+    : withCents(elapsedPrevious >= businessDays ? Math.max(0, monthGoal - monthRealizedClosed) : dailyNormal + Math.abs(previousBalance));
   return {
     monthGoal, monthRealizedClosed, monthProjectionPercent,
     monthProjectionAmount: monthProjectionAmount === null ? null : withCents(monthProjectionAmount),
@@ -137,9 +137,12 @@ Deno.serve(async (req) => {
     const monthStart = parseDate(calendar.start);
     const monthEnd = parseDate(calendar.end);
     const businessDays = numberOrNull(calendar.businessDays);
+    const calculationDays = numberOrNull(calendar.calculationDays ?? calendar.businessDays);
     const holidays = new Set((calendar.holidays || []).map(parseDate).filter(Boolean));
     if (!sourceDate || !monthStart || !monthEnd || sourceDate !== today || today < monthStart ||
-        today > monthEnd || !Number.isInteger(businessDays) || businessDays < 1) {
+        today > monthEnd || !Number.isInteger(businessDays) || businessDays < 1 ||
+        !Number.isInteger(calculationDays) || calculationDays < 1 || calculationDays > businessDays || businessDays - calculationDays > 1 ||
+        calendarCount(monthStart, monthEnd, holidays) !== businessDays) {
       return response({ ok: false, error: "SOURCE_NOT_READY", message: "Data operacional ou calendario nao confere com a origem." }, 503);
     }
     const operationalDate = latestOperationalDay(today, monthStart, holidays);
@@ -160,7 +163,7 @@ Deno.serve(async (req) => {
     const coordinators = EXPECTED.map((expectedName) => {
       const row = rows.find((value) => normalize(value.name) === expectedName);
       if (!row) throw new Error("Coordenacao sem dados: " + expectedName);
-      return { name: row.name, ...calculateEntity(row, elapsedPrevious, elapsedToday, businessDays) };
+      return { name: row.name, ...calculateEntity(row, elapsedPrevious, elapsedToday, calculationDays) };
     });
     const rawStores = Array.isArray(source.operationalStores) ? source.operationalStores : [];
     const stores = rawStores
@@ -168,7 +171,7 @@ Deno.serve(async (req) => {
       .map((store) => {
         const code = String(store.code || "").trim();
         if (!/^\d{5}$/.test(code)) throw new Error("Loja sem codigo estavel: " + String(store.name || ""));
-        return { code, responsible: store.responsible, ...calculateEntity(store, elapsedPrevious, elapsedToday, businessDays) };
+        return { code, responsible: store.responsible, ...calculateEntity(store, elapsedPrevious, elapsedToday, calculationDays) };
       });
     const codes = stores.map((store) => store.code);
     if (!stores.length || new Set(codes).size !== stores.length) throw new Error("Lojas incompletas ou duplicadas.");
@@ -176,7 +179,7 @@ Deno.serve(async (req) => {
     const record = {
       operational_date: today, source_date: sourceDate,
       closed_through: minusDay(today), competence: monthStart.slice(0, 7),
-      calendar: { start: monthStart, end: monthEnd, businessDays, elapsedPrevious, elapsedToday },
+      calendar: { start: monthStart, end: monthEnd, businessDays, calculationDays, elapsedPrevious, elapsedToday },
       coordinators, stores, calculation_version: 2
     };
     const { error } = await client.from(DB_TABLE).insert(record);
