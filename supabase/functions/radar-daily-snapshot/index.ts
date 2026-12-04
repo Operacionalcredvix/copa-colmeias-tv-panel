@@ -120,13 +120,36 @@ function formatSnapshot(row) {
   };
 }
 
+// One-time correction of the latest December 2026 photograph. Only the
+// official sheet can authorize the 22 -> 20/19 transition. Never rebuild
+// a frozen close from intraday production or modify earlier snapshots.
+async function reconcileDecemberSnapshot(client, row, calendar) {
+  const old = row.calendar || {};
+  if (old.businessDays === calendar.businessDays &&
+      (old.calculationDays ?? old.businessDays) === calendar.calculationDays &&
+      old.start === calendar.start && old.end === calendar.end &&
+      old.elapsedPrevious === calendar.elapsedPrevious && old.elapsedToday === calendar.elapsedToday) return row;
+  if (row.competence !== '2026-12' || old.businessDays !== 22 ||
+      (old.calculationDays ?? old.businessDays) !== 22 || calendar.businessDays !== 20 || calendar.calculationDays !== 19 ||
+      old.start !== calendar.start || old.end !== calendar.end || old.elapsedPrevious !== calendar.elapsedPrevious || old.elapsedToday !== calendar.elapsedToday ||
+      row.closed_through !== minusDay(row.operational_date)) throw new Error('Fotografia congelada incompativel com o calendario oficial.');
+  const recalculate = (item) => ({ ...item, ...calculateEntity({monthGoal:item.monthGoal,monthRealized:item.monthRealizedClosed,paidToday:0},calendar.elapsedPrevious,calendar.elapsedToday,calendar.calculationDays) });
+  const patch = {calendar:{...calendar,originalCalendar:old,calendarCorrectedAt:new Date().toISOString()},coordinators:row.coordinators.map(recalculate),stores:row.stores.map(recalculate)};
+  const {data,error} = await client.from(DB_TABLE).update(patch).eq('operational_date',row.operational_date).eq('calendar',JSON.stringify(old)).select('*').maybeSingle();
+  if(error)throw new Error('Falha na correcao de calendario: '+error.message);
+  const winner = data || await getSnapshot(client,row.operational_date);
+  if(!winner || winner.calendar?.businessDays!==20 || winner.calendar?.calculationDays!==19)throw new Error('Calendario corrigido nao confirmado.');
+  return winner;
+}
+
 Deno.serve(async (req) => {
   if (req.method !== "GET") return response({ ok: false, error: "METHOD_NOT_ALLOWED" }, 405);
   try {
     const client = dbClient();
     const today = isoDateBrazil();
     const existing = await getSnapshot(client, today);
-    if (existing) return response({ ok: true, snapshot: formatSnapshot(existing) });
+    const reconcile = new URL(req.url).searchParams.get('reconcileCalendar') === '1';
+    if (existing && !reconcile) return response({ ok: true, snapshot: formatSnapshot(existing) });
 
     const sourceResponse = await fetch(SOURCE_URL, { headers: { "Accept": "application/json" }, signal: AbortSignal.timeout(15000) });
     if (!sourceResponse.ok) throw new Error("Fonte de producao indisponivel: " + sourceResponse.status);
@@ -148,15 +171,16 @@ Deno.serve(async (req) => {
     const operationalDate = latestOperationalDay(today, monthStart, holidays);
     if (!operationalDate) return response({ ok: false, error: "NO_BUSINESS_DAY", message: "Nenhum dia operacional nesta competencia." }, 503);
 
-    if (operationalDate !== today) {
-      const previous = await getSnapshot(client, operationalDate);
-      return previous
-        ? response({ ok: true, snapshot: formatSnapshot(previous) })
-        : response({ ok: false, error: "NON_BUSINESS_DAY_NO_SNAPSHOT", message: "Nao ha fechamento persistido do ultimo dia operacional." }, 503);
+    const elapsedPrevious = calendarCount(monthStart, minusDay(operationalDate), holidays);
+    const elapsedToday = calendarCount(monthStart, operationalDate, holidays);
+    const officialCalendar = { start:monthStart,end:monthEnd,businessDays,calculationDays,elapsedPrevious,elapsedToday };
+    const previous = existing && operationalDate === today ? existing : await getSnapshot(client, operationalDate);
+    if(previous) {
+      const frozen = reconcile ? await reconcileDecemberSnapshot(client,previous,officialCalendar) : previous;
+      return response({ok:true,snapshot:formatSnapshot(frozen)});
     }
+    if(operationalDate !== today) return response({ok:false,error:"NON_BUSINESS_DAY_NO_SNAPSHOT",message:"Nao ha fechamento persistido do ultimo dia operacional."},503);
 
-    const elapsedPrevious = calendarCount(monthStart, minusDay(today), holidays);
-    const elapsedToday = calendarCount(monthStart, today, holidays);
     if (elapsedToday < 1 || elapsedToday > businessDays) throw new Error("Indice de dias uteis invalido.");
 
     const rows = Array.isArray(source.responsiblePerformance) ? source.responsiblePerformance : [];
@@ -179,7 +203,7 @@ Deno.serve(async (req) => {
     const record = {
       operational_date: today, source_date: sourceDate,
       closed_through: minusDay(today), competence: monthStart.slice(0, 7),
-      calendar: { start: monthStart, end: monthEnd, businessDays, calculationDays, elapsedPrevious, elapsedToday },
+      calendar: officialCalendar,
       coordinators, stores, calculation_version: 2
     };
     const { error } = await client.from(DB_TABLE).insert(record);
