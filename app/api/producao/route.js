@@ -112,13 +112,16 @@ async function handleVisualPayload(request) {
     const url = new URL(request.url);
     if (url.searchParams.get('snapshotSource') === '1') {
       const [competenceValues, holidayValues] = await Promise.all([
-        getSheetValues("'CONTROLE COMPETÊNCIA'!A1:B8", 'CONTROLE COMPETÊNCIA'),
+        getSheetValues("'CONTROLE COMPETÊNCIA'!A1:B9", 'CONTROLE COMPETÊNCIA'),
         getSheetValues("'FERIADOS | GERAL'!A1:A100", 'FERIADOS | GERAL')
       ]);
       const calendar = {
         start: formatDate(competenceValues?.[2]?.[1]),
         end: formatDate(competenceValues?.[3]?.[1]),
         businessDays: number(competenceValues?.[6]?.[1]),
+        // B7 representa datas reais; B9 e opcional e representa a regua gerencial.
+        calculationDays: competenceValues?.[8]?.[1] === undefined || competenceValues?.[8]?.[1] === null || competenceValues?.[8]?.[1] === ''
+          ? number(competenceValues?.[6]?.[1]) : number(competenceValues[8][1]),
         holidays: holidayValues.slice(1).map((row) => formatDate(row?.[0])).filter(Boolean)
       };
       return Response.json({ ...payload, calendar }, {
