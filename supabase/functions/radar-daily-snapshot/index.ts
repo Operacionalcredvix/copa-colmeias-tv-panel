@@ -116,7 +116,8 @@ function formatSnapshot(row) {
     operationalDate: row.operational_date, closedThrough: row.closed_through,
     sourceDate: row.source_date, competence: row.competence,
     calendar: row.calendar, coordinators: row.coordinators, stores: row.stores,
-    createdAt: row.created_at, calculationVersion: row.calculation_version
+    createdAt: row.created_at, calculationVersion: row.calculation_version,
+    calendarContract: 'effective-and-calculation-v1'
   };
 }
 
