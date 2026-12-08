@@ -1,4 +1,5 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { canReconcileDecemberCalendar, isUnreconciledDecemberCalendar } from "./calendar-reconciliation.mjs";
 
 const TZ = "America/Sao_Paulo";
 const SOURCE_URL = "https://copa-colmeias-tv-panel.vercel.app/api/producao?mode=tv&snapshotSource=1";
@@ -130,9 +131,9 @@ async function reconcileDecemberSnapshot(client, row, calendar) {
       (old.calculationDays ?? old.businessDays) === calendar.calculationDays &&
       old.start === calendar.start && old.end === calendar.end &&
       old.elapsedPrevious === calendar.elapsedPrevious && old.elapsedToday === calendar.elapsedToday) return row;
-  if (row.competence !== '2026-12' || old.businessDays !== 22 ||
-      (old.calculationDays ?? old.businessDays) !== 22 || calendar.businessDays !== 20 || calendar.calculationDays !== 19 ||
-      old.start !== calendar.start || old.end !== calendar.end || old.elapsedPrevious !== calendar.elapsedPrevious || old.elapsedToday !== calendar.elapsedToday ||
+  // 20/20 can be frozen while the source is partially activated. Correct
+  // only the denominator, preserving the closed production and date.
+  if (!canReconcileDecemberCalendar(row, calendar) ||
       row.closed_through !== minusDay(row.operational_date)) throw new Error('Fotografia congelada incompativel com o calendario oficial.');
   const recalculate = (item) => ({ ...item, ...calculateEntity({monthGoal:item.monthGoal,monthRealized:item.monthRealizedClosed,paidToday:0},calendar.elapsedPrevious,calendar.elapsedToday,calendar.calculationDays) });
   const patch = {calendar:{...calendar,originalCalendar:old,calendarCorrectedAt:new Date().toISOString()},coordinators:row.coordinators.map(recalculate),stores:row.stores.map(recalculate)};
@@ -150,7 +151,12 @@ Deno.serve(async (req) => {
     const today = isoDateBrazil();
     const existing = await getSnapshot(client, today);
     const reconcile = new URL(req.url).searchParams.get('reconcileCalendar') === '1';
-    if (existing && !reconcile) return response({ ok: true, snapshot: formatSnapshot(existing) });
+    if (existing && !reconcile) {
+      if (isUnreconciledDecemberCalendar(existing.competence, existing.calendar)) {
+        return response({ok:false,error:"CALENDAR_RECONCILIATION_REQUIRED",message:"Calendario de dezembro 20/20 ainda nao conciliado com a regua 19."},503);
+      }
+      return response({ ok: true, snapshot: formatSnapshot(existing) });
+    }
 
     const sourceResponse = await fetch(SOURCE_URL, { headers: { "Accept": "application/json" }, signal: AbortSignal.timeout(15000) });
     if (!sourceResponse.ok) throw new Error("Fonte de producao indisponivel: " + sourceResponse.status);
@@ -169,6 +175,9 @@ Deno.serve(async (req) => {
         calendarCount(monthStart, monthEnd, holidays) !== businessDays) {
       return response({ ok: false, error: "SOURCE_NOT_READY", message: "Data operacional ou calendario nao confere com a origem." }, 503);
     }
+    if (isUnreconciledDecemberCalendar(monthStart.slice(0, 7), {businessDays,calculationDays})) {
+      return response({ok:false,error:"SOURCE_NOT_READY",message:"Fonte de dezembro deve fornecer 20 dias efetivos e 19 de calculo gerencial."},503);
+    }
     const operationalDate = latestOperationalDay(today, monthStart, holidays);
     if (!operationalDate) return response({ ok: false, error: "NO_BUSINESS_DAY", message: "Nenhum dia operacional nesta competencia." }, 503);
 
@@ -177,6 +186,9 @@ Deno.serve(async (req) => {
     const officialCalendar = { start:monthStart,end:monthEnd,businessDays,calculationDays,elapsedPrevious,elapsedToday };
     const previous = existing && operationalDate === today ? existing : await getSnapshot(client, operationalDate);
     if(previous) {
+      if (!reconcile && isUnreconciledDecemberCalendar(previous.competence, previous.calendar)) {
+        return response({ok:false,error:"CALENDAR_RECONCILIATION_REQUIRED",message:"Fotografia de dezembro ainda nao conciliada com a regua 19."},503);
+      }
       const frozen = reconcile ? await reconcileDecemberSnapshot(client,previous,officialCalendar) : previous;
       return response({ok:true,snapshot:formatSnapshot(frozen)});
     }
