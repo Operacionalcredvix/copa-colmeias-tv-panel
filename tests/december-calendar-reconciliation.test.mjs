@@ -25,3 +25,12 @@ test('não disponibiliza nem cria fotografia de dezembro com 20/20',()=>{
  assert.match(source,/CALENDAR_RECONCILIATION_REQUIRED/);
  assert.ok(source.indexOf('isUnreconciledDecemberCalendar(monthStart.slice')<source.indexOf('const record = {'));
 });
+
+
+test('Next.js typechecking does not include the Deno Edge runtime',()=>{
+ const config=JSON.parse(readFileSync(new URL('../tsconfig.json',import.meta.url),'utf8'));
+ assert.equal(config.compilerOptions.strict,true);
+ assert.ok(config.exclude.includes('supabase/functions'));
+ const workflow=readFileSync(new URL('../.github/workflows/validate-radar-snapshot.yml',import.meta.url),'utf8');
+ assert.match(workflow,/npm run build/);
+});
