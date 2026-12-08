@@ -7,6 +7,15 @@ on:
       - 'app/api/producao/route.js'
       - 'lib/radar-snapshot.js'
       - '.github/workflows/validate-radar-snapshot.yml'
+      - 'supabase/functions/radar-daily-snapshot/**'
+      - 'tests/december-calendar-reconciliation.test.mjs'
+  pull_request:
+    paths:
+      - 'app/api/producao/route.js'
+      - 'lib/radar-snapshot.js'
+      - 'supabase/functions/radar-daily-snapshot/**'
+      - 'tests/december-calendar-reconciliation.test.mjs'
+      - '.github/workflows/validate-radar-snapshot.yml'
   workflow_dispatch:
 
 permissions:
@@ -24,3 +33,4 @@ jobs:
         run: |
           node --check app/api/producao/route.js
           node --check lib/radar-snapshot.js
+          node --test tests/december-calendar-reconciliation.test.mjs
